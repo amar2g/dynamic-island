@@ -10,3 +10,6 @@ the island will appear at the top center of your screen. nothing else needs inst
 1. turn off the claude code switch in settings, if its turned on
 2. click ""quit"" in settings
 3. delete 'notche.exe'
+
+### note
+app still in very early stages. expect bugs :)
