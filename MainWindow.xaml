@@ -152,8 +152,8 @@
 
                 <!-- ===== Claude is working: spinning spark, project, timer ===== -->
                 <Grid x:Name="LayerClaude" Width="280" Height="32">
-                    <Image x:Name="ClaudeSpinner" Source="{StaticResource ClaudeSpark}" Width="18" Height="18" Margin="9,0,0,0"
-                           HorizontalAlignment="Left" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5" />
+                    <c:OrbitDots x:Name="ClaudeDots" Width="20" Height="20" Margin="8,0,0,0"
+                                 HorizontalAlignment="Left" VerticalAlignment="Center" />
                     <TextBlock x:Name="ClaudeWorkingText" Text="Claude" FontSize="12.5" FontWeight="SemiBold" Margin="36,0,64,0"
                                HorizontalAlignment="Left" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                     <TextBlock x:Name="ClaudeTimer" Text="0:00" FontSize="12.5" Foreground="{StaticResource Dim}" Margin="0,0,14,0"

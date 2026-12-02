@@ -323,9 +323,31 @@ public partial class MainWindow : Window
     // ------------------------------------------------------------------ Claude Code
 
     readonly ClaudeListener _claude;
-    readonly Dictionary<string, DateTime> _claudeSessions = new();
+    readonly Dictionary<string, ClaudeSession> _claudeSessions = new();
     string _claudeProject = "";
     DateTime _claudeAlertUntil;
+
+    /// <summary>A Claude Code session the island thinks is working, plus what it needs to notice it stopped.</summary>
+    sealed class ClaudeSession
+    {
+        public ClaudeSession(DateTime started, string project, string transcript)
+        {
+            Started = LastActivity = started;
+            Project = project;
+            Transcript = transcript;
+            try { Offset = transcript.Length > 0 && File.Exists(transcript) ? new FileInfo(transcript).Length : 0; } catch { }
+        }
+        public readonly DateTime Started;
+        public DateTime LastActivity;
+        public readonly string Project;
+        public readonly string Transcript;
+        public long Offset; // how far into the transcript we've already looked
+    }
+
+    // Claude Code runs no Stop hook when a response is interrupted, and a resumed conversation continues
+    // under a new session id - so "started" isn't always followed by "finished". These keep the pill honest.
+    static readonly TimeSpan ClaudeQuietTimeout = TimeSpan.FromMinutes(15);
+    static readonly TimeSpan ClaudeSupersededAfter = TimeSpan.FromSeconds(60);
 
     void OnClaudeEvent(ClaudeEvent ev)
     {
@@ -336,12 +358,14 @@ public partial class MainWindow : Window
         switch (ev.Kind)
         {
             case "start":
-                _claudeSessions[key] = now;
+                _claudeSessions[key] = new ClaudeSession(now, ev.Project, ev.Transcript);
+                RetireQuietSessions(except: key, ev.Project);
                 SetClaudeSpinning(true);
                 break;
 
             case "stop":
-                TimeSpan? took = _claudeSessions.Remove(key, out var started) ? now - started : null;
+                TimeSpan? took = _claudeSessions.Remove(key, out var finished) ? now - finished.Started : null;
+                RetireQuietSessions(except: key, ev.Project);
                 if (_claudeSessions.Count == 0) SetClaudeSpinning(false);
                 string sub = ev.Project.Length > 0 ? ev.Project : "Response ready";
                 if (took is { } t && t.TotalSeconds >= 1) sub += " · took " + FormatDuration(t);
@@ -349,6 +373,7 @@ public partial class MainWindow : Window
                 break;
 
             case "notify":
+                if (_claudeSessions.TryGetValue(key, out var asking)) asking.LastActivity = now;
                 // The idle "waiting for your input" reminder repeats what the finished alert already said.
                 if (ev.Message.Contains("waiting for your input", StringComparison.OrdinalIgnoreCase)) return;
                 ShowClaudeAlert(done: false, "Claude needs you",
@@ -363,27 +388,108 @@ public partial class MainWindow : Window
         t.TotalHours >= 1 ? $"{(int)t.TotalHours}h {t.Minutes}m" :
         t.TotalMinutes >= 1 ? $"{(int)t.TotalMinutes}m {t.Seconds}s" : $"{t.Seconds}s";
 
+    /// <summary>
+    /// Runs every couple of seconds while something is "working": ends sessions that were interrupted
+    /// (Claude Code writes an interrupt record to the transcript) or have been silent for a long time.
+    /// </summary>
+    void CheckClaudeSessions()
+    {
+        var now = DateTime.UtcNow;
+        foreach (var (key, s) in _claudeSessions.ToList())
+        {
+            bool interrupted = false;
+            if (s.Transcript.Length > 0)
+            {
+                try
+                {
+                    var fi = new FileInfo(s.Transcript);
+                    if (fi.Exists)
+                    {
+                        if (fi.LastWriteTimeUtc > s.LastActivity) s.LastActivity = fi.LastWriteTimeUtc;
+                        if (fi.Length > s.Offset) interrupted = ScanForInterrupt(s, fi.Length);
+                    }
+                }
+                catch { }
+            }
+            if (interrupted || now - s.LastActivity > ClaudeQuietTimeout) _claudeSessions.Remove(key);
+        }
+        if (_claudeSessions.Count == 0)
+        {
+            SetClaudeSpinning(false);
+            Reevaluate();
+        }
+    }
+
+    /// <summary>When one session in a project starts or finishes, drop other sessions there that have gone quiet.</summary>
+    void RetireQuietSessions(string except, string project)
+    {
+        if (project.Length == 0) return;
+        var now = DateTime.UtcNow;
+        foreach (var (key, s) in _claudeSessions.ToList())
+        {
+            if (key == except || s.Project != project) continue;
+            var last = s.LastActivity;
+            try
+            {
+                if (s.Transcript.Length > 0 && File.Exists(s.Transcript))
+                {
+                    var written = File.GetLastWriteTimeUtc(s.Transcript);
+                    if (written > last) last = written;
+                }
+            }
+            catch { }
+            if (now - last > ClaudeSupersededAfter) _claudeSessions.Remove(key);
+        }
+    }
+
+    /// <summary>Reads what the transcript gained since last time and looks for a genuine interrupt record.</summary>
+    static bool ScanForInterrupt(ClaudeSession s, long length)
+    {
+        const long maxChunk = 8 * 1024 * 1024;
+        long start = Math.Max(s.Offset, length - maxChunk);
+        using var fs = new FileStream(s.Transcript, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        fs.Seek(start, SeekOrigin.Begin);
+        var buffer = new byte[length - start];
+        int read = 0;
+        while (read < buffer.Length)
+        {
+            int n = fs.Read(buffer, read, buffer.Length - read);
+            if (n <= 0) break;
+            read += n;
+        }
+
+        // Only look at complete lines; a half-written line is picked up next time.
+        if (read == 0) return false;
+        int lastNewline = Array.LastIndexOf(buffer, (byte)'\n', read - 1);
+        if (lastNewline < 0) return false;
+        s.Offset = start + lastNewline + 1;
+
+        string text = System.Text.Encoding.UTF8.GetString(buffer, 0, lastNewline);
+        foreach (var line in text.Split('\n'))
+        {
+            // The real record is a user turn whose text is exactly "[Request interrupted by user...]".
+            // Matching on that shape (not just the words) avoids lines that merely mention it.
+            if (line.StartsWith('{') && line.Contains("\"type\":\"user\"") &&
+                line.Contains("\"text\":\"[Request interrupted by user"))
+                return true;
+        }
+        return false;
+    }
+
     void UpdateClaudeWorking()
     {
-        // Forget sessions that never reported back (closed terminal, crash).
-        foreach (var k in _claudeSessions.Where(p => DateTime.UtcNow - p.Value > TimeSpan.FromHours(3)).Select(p => p.Key).ToList())
-            _claudeSessions.Remove(k);
         if (_claudeSessions.Count == 0) return;
 
+        string project = _claudeSessions.Count == 1 ? _claudeSessions.Values.First().Project : "";
+        if (project.Length == 0) project = _claudeProject;
         ClaudeWorkingText.Text = _claudeSessions.Count > 1 ? $"{_claudeSessions.Count} sessions working"
-                               : _claudeProject.Length > 0 ? _claudeProject : "Claude is working";
-        var elapsed = DateTime.UtcNow - _claudeSessions.Values.Min();
+                               : project.Length > 0 ? project : "Claude is working";
+        var elapsed = DateTime.UtcNow - _claudeSessions.Values.Min(s => s.Started);
         ClaudeTimer.Text = elapsed.TotalHours >= 1 ? elapsed.ToString(@"h\:mm\:ss") : $"{(int)elapsed.TotalMinutes}:{elapsed.Seconds:00}";
     }
 
-    void SetClaudeSpinning(bool on)
-    {
-        if (ClaudeSpinner.RenderTransform is not RotateTransform rt)
-            ClaudeSpinner.RenderTransform = rt = new RotateTransform();
-        if (on) rt.BeginAnimation(RotateTransform.AngleProperty,
-            new DoubleAnimation(0, 360, TimeSpan.FromSeconds(3.2)) { RepeatBehavior = RepeatBehavior.Forever });
-        else rt.BeginAnimation(RotateTransform.AngleProperty, null);
-    }
+    // The orbiting-dots loader runs only while a session is working and the pill is on screen.
+    void SetClaudeSpinning(bool on) => ClaudeDots.IsActive = on;
 
     void ShowClaudeAlert(bool done, string title, string subtitle)
     {
@@ -807,6 +913,7 @@ public partial class MainWindow : Window
         if (_tickCount % (BottomAnchored ? 5 : 25) == 0) KeepOnTop();
         if (_tickCount % 75 == 0) _audio.RefreshDevice();
         if (_claudeSessions.Count > 0 && _tickCount % 5 == 0) UpdateClaudeWorking();
+        if (_claudeSessions.Count > 0 && _tickCount % 50 == 0) CheckClaudeSessions();
 
         if (_mode == Mode.Expanded) UpdateExpandedLive();
         UpdateLyrics();

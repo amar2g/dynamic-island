@@ -9,7 +9,7 @@ using System.Windows.Threading;
 namespace Notch.Services;
 
 /// <summary>One Claude Code hook event, as passed from the hook process to the running island.</summary>
-public sealed record ClaudeEvent(string Kind, string Session, string Project, string Message);
+public sealed record ClaudeEvent(string Kind, string Session, string Project, string Message, string Transcript = "");
 
 /// <summary>
 /// Claude Code runs <c>Notch.exe --claude start|stop|notify</c> from its hooks. That short-lived process
@@ -24,7 +24,7 @@ public static class ClaudeBridge
     {
         string payload = ReadStdin();
 
-        string session = "", cwd = "", message = "";
+        string session = "", cwd = "", message = "", transcript = "";
         try
         {
             JsonDocument doc;
@@ -40,12 +40,13 @@ public static class ClaudeBridge
             if (root.TryGetProperty("session_id", out var s) && s.ValueKind == JsonValueKind.String) session = s.GetString() ?? "";
             if (root.TryGetProperty("cwd", out var c) && c.ValueKind == JsonValueKind.String) cwd = c.GetString() ?? "";
             if (root.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String) message = m.GetString() ?? "";
+            if (root.TryGetProperty("transcript_path", out var tp) && tp.ValueKind == JsonValueKind.String) transcript = tp.GetString() ?? "";
         }
         catch { }
 
         string project = cwd.Length == 0 ? "" : Path.GetFileName(cwd.TrimEnd('\\', '/'));
         if (message.Length > 160) message = message[..160] + "…";
-        var ev = new ClaudeEvent(kind, session, project, message);
+        var ev = new ClaudeEvent(kind, session, project, message, transcript);
 
         try
         {

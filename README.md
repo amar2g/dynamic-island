@@ -44,13 +44,18 @@ Settings → **Claude Code: tell me when a response is finished** adds three hoo
 
 | Hook | Island |
 |---|---|
-| `UserPromptSubmit` | "working" pill: spinning spark, project name, live timer |
+| `UserPromptSubmit` | "working" pill: the Claude app's four-dot loader, project name, live timer |
 | `Stop` | **Claude finished** alert: project, how long it took (pops in even while hidden) |
 | `Notification` | **Claude needs you** alert, e.g. a permission request |
 
 Each hook runs `Notch.exe --claude start|stop|notify`, which hands the event to the running island over a
 local named pipe and exits in well under a second; if the island isn't running it does nothing. Claude Code
 reads hooks when a session starts, so sessions that were already open pick this up after a restart.
+
+Claude Code doesn't run its Stop hook when you interrupt a response, and a resumed conversation continues under
+a new session id, so the island also ends a "working" session when: the session's transcript records an
+interrupt, a newer session in the same project starts or finishes while it has been quiet for a minute, or it
+has been silent for 15 minutes.
 
 ## Lyrics
 
