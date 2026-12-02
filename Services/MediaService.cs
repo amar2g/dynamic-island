@@ -31,6 +31,8 @@ public sealed class MediaService
     public string SourceApp => _sessionId ?? "";
     public BitmapSource? Art { get; private set; }
     public Color Accent { get; private set; } = Colors.White;
+    /// <summary>Two darkened colours from the cover, for the lyrics page background.</summary>
+    public (Color A, Color B) Backdrop { get; private set; } = ColorUtil.Neutral;
     public bool IsPlaying { get; private set; }
     public bool HasSession => _session != null && Title.Length > 0;
     public TimeSpan Duration => _duration;
@@ -125,6 +127,7 @@ public sealed class MediaService
             Title = Artist = "";
             Art = null;
             Accent = Colors.White;
+            Backdrop = ColorUtil.Neutral;
             _duration = TimeSpan.Zero;
             if (IsPlaying) { IsPlaying = false; PlaybackChanged?.Invoke(false); }
             Changed?.Invoke();
@@ -174,6 +177,7 @@ public sealed class MediaService
         {
             Art = art;
             Accent = art != null ? ColorUtil.Accent(art) : Colors.White;
+            Backdrop = art != null ? ColorUtil.Backdrop(art) : ColorUtil.Neutral;
         }
 
         Changed?.Invoke();

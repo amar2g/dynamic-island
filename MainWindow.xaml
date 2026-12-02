@@ -219,6 +219,20 @@
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
+                    <!-- Lyrics backdrop: a gradient of the album cover's colours, faded in on the Lyrics tab -->
+                    <Grid x:Name="LyricsBackdrop" Grid.RowSpan="2" Opacity="0" IsHitTestVisible="False">
+                        <Border x:Name="LyricsBackdropColors" />
+                        <!-- gentle darkening toward the bottom keeps the text crisp -->
+                        <Border>
+                            <Border.Background>
+                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                    <GradientStop Offset="0" Color="#00000000" />
+                                    <GradientStop Offset="1" Color="#59000000" />
+                                </LinearGradientBrush>
+                            </Border.Background>
+                        </Border>
+                    </Grid>
+
                     <!-- Top bar: tabs left, battery right -->
                     <Grid Margin="22,12,22,0" Height="26" VerticalAlignment="Top">
                         <Canvas Width="166" Height="26" HorizontalAlignment="Left">
@@ -317,18 +331,30 @@
                                 </Grid>
 
                                 <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,2,0,0">
-                                    <Button x:Name="PrevBtn" Style="{StaticResource IconButton}" Width="40" Height="36" FontSize="16"
-                                            Content="&#xE892;" Click="Prev_Click" />
+                                    <!-- Solid, softly rounded shapes (Apple-style). The round line join on a same-colour
+                                         outline is what rounds the triangles' corners. -->
+                                    <Button x:Name="PrevBtn" Style="{StaticResource IconButton}" Width="40" Height="36" Click="Prev_Click">
+                                        <Path Data="M15,0 L0,9.5 L15,19 Z" Fill="White" Stroke="White" StrokeThickness="2.4" StrokeLineJoin="Round"
+                                              Width="12" Height="14" Stretch="Fill" Margin="0,0,1,0" />
+                                    </Button>
                                     <Button x:Name="PlayBtn" Style="{StaticResource IconButton}" Width="46" Height="40" Margin="10,0" Click="Play_Click">
                                         <Grid>
-                                            <TextBlock x:Name="PlayGlyph" FontFamily="{StaticResource IconFont}" Text="&#xE768;" FontSize="21"
-                                                       RenderTransformOrigin="0.5,0.5" />
-                                            <TextBlock x:Name="PauseGlyph" FontFamily="{StaticResource IconFont}" Text="&#xE769;" FontSize="21"
-                                                       RenderTransformOrigin="0.5,0.5" Opacity="0" />
+                                            <!-- play: one larger solid triangle, nudged right so it looks centred -->
+                                            <Path x:Name="PlayGlyph" Data="M0,0 L15,9.5 L0,19 Z" Fill="White" Stroke="White" StrokeThickness="2.6"
+                                                  StrokeLineJoin="Round" Width="16" Height="20" Stretch="Fill" Margin="3,0,0,0"
+                                                  RenderTransformOrigin="0.5,0.5" />
+                                            <!-- pause: two tall rounded bars (about 9:30 wide-to-tall, with a narrow gap) -->
+                                            <StackPanel x:Name="PauseGlyph" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                        RenderTransformOrigin="0.5,0.5" Opacity="0">
+                                                <Border Width="6" Height="20" CornerRadius="2" Background="White" />
+                                                <Border Width="6" Height="20" CornerRadius="2" Background="White" Margin="2.6,0,0,0" />
+                                            </StackPanel>
                                         </Grid>
                                     </Button>
-                                    <Button x:Name="NextBtn" Style="{StaticResource IconButton}" Width="40" Height="36" FontSize="16"
-                                            Content="&#xE893;" Click="Next_Click" />
+                                    <Button x:Name="NextBtn" Style="{StaticResource IconButton}" Width="40" Height="36" Click="Next_Click">
+                                        <Path Data="M0,0 L15,9.5 L0,19 Z" Fill="White" Stroke="White" StrokeThickness="2.4" StrokeLineJoin="Round"
+                                              Width="12" Height="14" Stretch="Fill" Margin="1,0,0,0" />
+                                    </Button>
                                 </StackPanel>
                                 <!-- Where the sound is going (speakers / headphones / Bluetooth / display); click to switch -->
                                 <Button x:Name="OutputBtn" Grid.Row="4" Style="{StaticResource IconButton}" Width="34" Height="30"

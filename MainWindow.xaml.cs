@@ -360,6 +360,37 @@ public partial class MainWindow : Window
         FlyTo(placement);
     }
 
+    // ------------------------------------------------------------------ lyrics backdrop
+
+    // Two colours from the album cover, top-left to bottom-right. Not frozen, so the stops can glide
+    // to the next song's colours instead of snapping.
+    readonly GradientStop _backdropA = new(ColorUtil.Neutral.A, 0), _backdropB = new(ColorUtil.Neutral.B, 1);
+    (Color A, Color B) _backdropShown = ColorUtil.Neutral;
+    bool _backdropReady;
+
+    void UpdateLyricsBackdrop()
+    {
+        if (!_backdropReady)
+        {
+            LyricsBackdropColors.Background = new LinearGradientBrush(new GradientStopCollection { _backdropA, _backdropB }, new Point(0, 0), new Point(1, 1));
+            _backdropReady = true;
+        }
+        var target = _media.Backdrop;
+        if (target == _backdropShown) return;
+        _backdropShown = target;
+        var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
+        _backdropA.BeginAnimation(GradientStop.ColorProperty, new ColorAnimation(target.A, TimeSpan.FromSeconds(0.9)) { EasingFunction = ease });
+        _backdropB.BeginAnimation(GradientStop.ColorProperty, new ColorAnimation(target.B, TimeSpan.FromSeconds(0.9)) { EasingFunction = ease });
+    }
+
+    /// <summary>The cover-coloured background shows only on the Lyrics tab.</summary>
+    void ShowLyricsBackdrop(bool show, bool animate)
+    {
+        double target = show ? 1 : 0;
+        if (animate) SpringAnimator.To(LyricsBackdrop, OpacityProperty, target, 0.45, 1);
+        else SpringAnimator.Jump(LyricsBackdrop, OpacityProperty, target);
+    }
+
     // ------------------------------------------------------------------ idle clock
 
     bool _previewIdle;
@@ -1213,6 +1244,14 @@ public partial class MainWindow : Window
                     Expand();
                     SwitchTab(Tab.Devices);
                     break;
+                case "pause-icon":
+                    // Shows the pause icon without touching playback.
+                    Expand();
+                    SpringAnimator.Jump(PlayGlyph, OpacityProperty, 0);
+                    SpringAnimator.Jump(PauseGlyph, OpacityProperty, 1);
+                    SpringAnimator.Jump(PauseGlyph.RenderTransform, ScaleTransform.ScaleXProperty, 1);
+                    SpringAnimator.Jump(PauseGlyph.RenderTransform, ScaleTransform.ScaleYProperty, 1);
+                    break;
                 case "settings-scrolled":
                     Expand();
                     SwitchTab(Tab.Settings);
@@ -1527,6 +1566,7 @@ public partial class MainWindow : Window
         var accent = new SolidColorBrush(_media.Accent);
         accent.Freeze();
         CompactBars.Fill = PeekBars.Fill = BigBars.Fill = accent;
+        UpdateLyricsBackdrop();
 
         UpdatePlayGlyph();
         if (!has) ProgressFill.Width = 0;
@@ -1582,8 +1622,8 @@ public partial class MainWindow : Window
         _glyphPlaying = playing;
 
         // Play <-> pause morph: one glyph shrinks away as the other springs in.
-        var show = playing ? PauseGlyph : PlayGlyph;
-        var hide = playing ? PlayGlyph : PauseGlyph;
+        FrameworkElement show = playing ? PauseGlyph : PlayGlyph;
+        FrameworkElement hide = playing ? PlayGlyph : PauseGlyph;
         var ss = (ScaleTransform)show.RenderTransform;
         var hs = (ScaleTransform)hide.RenderTransform;
         SpringAnimator.To(ss, ScaleTransform.ScaleXProperty, 1, 0.38, 0.55);
@@ -1972,6 +2012,7 @@ public partial class MainWindow : Window
                 HighlightLyric(_lyricIndex, false);
             }, DispatcherPriority.Loaded);
         }
+        ShowLyricsBackdrop(tab == Tab.Lyrics, animate);
 
         var indicator = TabIndicator.RenderTransform;
         var inT = incoming.RenderTransform;
