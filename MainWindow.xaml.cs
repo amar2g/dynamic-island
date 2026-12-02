@@ -68,9 +68,9 @@ public partial class MainWindow : Window
     }
 
     // ---- the island's shape: size, corner radius, overall opacity, shadow ----
-    readonly Spring _w = new(80, 0.05), _h = new(12, 0.05), _r = new(6, 0.02), _alpha = new(0, 0.002), _shadow = new(0, 0.002);
+    // (No drop shadow: redrawing it every frame halved the frame rate and froze each transition ~300 ms.)
+    readonly Spring _w = new(80, 0.05), _h = new(12, 0.05), _r = new(6, 0.02), _alpha = new(0, 0.002);
     readonly List<Layer> _layers = new();
-    readonly DropShadowEffect _shadowEffect = new() { BlurRadius = 30, ShadowDepth = 6, Direction = 270, Color = Colors.Black, Opacity = 0 };
 
     readonly Settings _settings;
     readonly MediaService _media;
@@ -85,7 +85,10 @@ public partial class MainWindow : Window
     Mode _mode = Mode.Hidden, _lastShapeMode = Mode.Hidden;
     Tab _tab = Tab.Home;
     IslandPlacement _placement;
-    double _bottomY = WinH - 8;
+    // Taskbar placement: where the island's bottom edge sits - inside the taskbar for the pill (rest),
+    // just above it for taller views (lifted). Sprung, so the card slides up out of the taskbar.
+    double _bottomRest = WinH - 8, _bottomLifted = WinH - 8;
+    readonly Spring _anchor = new(WinH - 8, 0.05);
     double _compactWidth = CompactBaseWidth;
     IntPtr _hwnd;
     bool _started, _hover, _lastHoverShape, _pressed, _expanded, _dragOver, _draggingOut, _fullscreen,
@@ -93,6 +96,8 @@ public partial class MainWindow : Window
     DateTime _startedAt, _hoverSince, _lastInside = DateTime.MinValue, _hudUntil, _toastUntil, _peekUntil,
              _pauseGraceUntil, _dragLeftAt = DateTime.MaxValue, _lyricsManualUntil;
     TimeSpan _lastFrame;
+    Point _lastCursor;
+    DateTime _cursorMovedAt;
     double _barAccum;
     int _tickCount;
     object? _shownArt;
@@ -156,6 +161,8 @@ public partial class MainWindow : Window
         InitSettingsUI();
         _claude = new ClaudeListener(Dispatcher);
         _claude.Received += OnClaudeEvent;
+        _chatWatcher = new ClaudeChatWatcher(Dispatcher) { Enabled = _settings.ClaudeChatAlerts };
+        _chatWatcher.Finished += OnClaudeChatFinished;
         InitClaudeSetting();
         _bluetooth = new BluetoothService(Dispatcher);
         _bluetooth.Changed += RenderDevices;
@@ -206,15 +213,17 @@ public partial class MainWindow : Window
         }
         else
         {
-            // Centre the idle pill vertically inside the taskbar; it expands upwards from there.
+            // The pill sits centred inside the taskbar; anything taller lifts to just above it,
+            // so the taskbar never covers the card (it draws above other always-on-top windows).
             double taskbar = sh - work.Bottom;
-            double margin = taskbar >= 34 ? (taskbar - 32) / 2 : 12;
-            _bottomY = WinH - margin;
+            bool hasTaskbar = taskbar >= 34;
+            _bottomRest = WinH - (hasTaskbar ? (taskbar - 32) / 2 : 12);
+            _bottomLifted = hasTaskbar ? WinH - taskbar - 8 : _bottomRest;
+            _anchor.Snap(_mode is Mode.Idle or Mode.Compact or Mode.Hidden or Mode.Hud or Mode.Toast or Mode.ClaudeWorking ? _bottomRest : _bottomLifted);
             Top = sh - WinH;
             Left = _placement == IslandPlacement.TaskbarLeft ? work.Left : Math.Round((sw - WinW) / 2);
         }
 
-        _shadowEffect.Direction = 270;
         var origin = new Point(LeftAnchored ? 0 : 0.5, BottomAnchored ? 1 : 0);
         foreach (var l in _layers)
         {
@@ -230,7 +239,7 @@ public partial class MainWindow : Window
         w = Math.Max(0, w);
         h = Math.Max(0, h);
         double x = LeftAnchored ? PadLeft : Cx - w / 2;
-        double y = BottomAnchored ? _bottomY - h : TopGap;
+        double y = BottomAnchored ? _anchor.Value - h : TopGap;
         return new Rect(x, y, w, h);
     }
 
@@ -255,6 +264,7 @@ public partial class MainWindow : Window
         _brightness.Start();
         _media.Start();
         _claude.Start();
+        _chatWatcher.Start();
         _ = UpdateOutputButtonAsync();
         UpdateBattery();
         _tick.Start();
@@ -278,6 +288,7 @@ public partial class MainWindow : Window
         _audio.Dispose();
         _brightness.Dispose();
         _claude.Dispose();
+        _chatWatcher.Dispose();
     }
 
     void Pin_Click(object sender, RoutedEventArgs e) => TogglePin();
@@ -292,7 +303,19 @@ public partial class MainWindow : Window
 
     // ------------------------------------------------------------------ settings tab
 
-    double ExpandedHeight => _tab == Tab.Settings ? 276 : 190;
+    double ExpandedHeight => 190; // every tab is the same size; Settings scrolls
+
+    void SettingsScroll_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        SmoothScroll.Wheel(SettingsScroll, e.Delta);
+        e.Handled = true;
+    }
+
+    void DevicesScroll_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        SmoothScroll.Wheel(DevicesScroll, e.Delta);
+        e.Handled = true;
+    }
 
     void InitSettingsUI()
     {
@@ -306,6 +329,11 @@ public partial class MainWindow : Window
         Bind(SwLyrics, v => _settings.LiveLyrics = v);
         Bind(SwPeek, v => _settings.ShowSongPeek = v);
         Bind(SwIdleClock, v => _settings.ShowIdleClock = v);
+        Bind(SwClaudeChat, v =>
+        {
+            _settings.ClaudeChatAlerts = v;
+            _chatWatcher.Enabled = v;
+        });
         Bind(SwFullscreen, v => _settings.HideInFullscreen = v);
         SyncSettingsUI(animate: false);
     }
@@ -316,6 +344,7 @@ public partial class MainWindow : Window
         SwLyrics.IsOn = _settings.LiveLyrics;
         SwPeek.IsOn = _settings.ShowSongPeek;
         SwIdleClock.IsOn = _settings.ShowIdleClock;
+        SwClaudeChat.IsOn = _settings.ClaudeChatAlerts;
         SwFullscreen.IsOn = _settings.HideInFullscreen;
 
         double x = 108 * (int)_settings.Placement;
@@ -350,7 +379,16 @@ public partial class MainWindow : Window
     // ------------------------------------------------------------------ Claude Code
 
     readonly ClaudeListener _claude;
+    readonly ClaudeChatWatcher _chatWatcher;
+    DateTime _lastHookStopAt;
     readonly Dictionary<string, ClaudeSession> _claudeSessions = new();
+
+    /// <summary>A Claude chat (app or claude.ai) finished. Skipped if a Claude Code hook just reported the same thing.</summary>
+    void OnClaudeChatFinished(string where)
+    {
+        if (DateTime.UtcNow - _lastHookStopAt < TimeSpan.FromSeconds(5)) return;
+        ShowClaudeAlert(done: true, "Claude finished", where);
+    }
     string _claudeProject = "";
     DateTime _claudeAlertUntil;
 
@@ -391,6 +429,7 @@ public partial class MainWindow : Window
                 break;
 
             case "stop":
+                _lastHookStopAt = now;
                 TimeSpan? took = _claudeSessions.Remove(key, out var finished) ? now - finished.Started : null;
                 RetireQuietSessions(except: key, ev.Project);
                 if (_claudeSessions.Count == 0) SetClaudeSpinning(false);
@@ -1089,6 +1128,18 @@ public partial class MainWindow : Window
             _lastHoverShape = hoverShape;
         }
 
+        if (BottomAnchored)
+        {
+            // Taller than the pill: lift out of the taskbar; back to the pill: settle back into it.
+            double anchor = spec.H > 40 ? _bottomLifted : _bottomRest;
+            if (_anchor.Target != anchor)
+            {
+                bool lifting = anchor < _anchor.Target;
+                _anchor.Configure(lifting ? 0.46 : 0.38, lifting ? 0.78 : 0.9).SetTarget(anchor);
+                changed = true;
+            }
+        }
+
         double alpha = _mode == Mode.Hidden ? 0 : 1;
         if (_alpha.Target != alpha)
         {
@@ -1096,7 +1147,6 @@ public partial class MainWindow : Window
             changed = true;
         }
 
-        _shadow.Configure(0.4, 1).SetTarget(_mode is Mode.Expanded or Mode.Peek ? 1 : 0);
 
         foreach (var l in _layers)
         {
@@ -1113,7 +1163,7 @@ public partial class MainWindow : Window
             }
         }
 
-        if (changed || !_shadow.IsSettled) StartFrames();
+        if (changed) StartFrames();
     }
 
     public void Expand(bool fromTray = false)
@@ -1162,6 +1212,13 @@ public partial class MainWindow : Window
                 case "devices":
                     Expand();
                     SwitchTab(Tab.Devices);
+                    break;
+                case "settings-scrolled":
+                    Expand();
+                    SwitchTab(Tab.Settings);
+                    var wheel = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+                    wheel.Tick += (_, _) => { wheel.Stop(); SmoothScroll.Wheel(SettingsScroll, -360); }; // three wheel notches down
+                    wheel.Start();
                     break;
                 case "outputs":
                     Expand();
@@ -1217,11 +1274,22 @@ public partial class MainWindow : Window
         }
         if (inside) _lastInside = now;
 
-        // Hover-to-open (a little later with auto-hide so the reveal is seen first),
-        // but not while the user is dragging a window across that spot.
-        const double openDelay = 550;
+        // Is the pointer resting? (Moving more than a few pixels between ticks resets the clock.)
+        if (Native.GetCursorPos(out var cp))
+        {
+            var cursor = new Point(cp.X, cp.Y);
+            if ((cursor - _lastCursor).Length > 4) _cursorMovedAt = now;
+            _lastCursor = cursor;
+        }
+
+        // Hover-to-open only when it's deliberate: the pointer has been on the island for a moment AND has
+        // come to rest, so sweeping across the top of the screen or the taskbar doesn't pop it open.
+        // Never while dragging a window across that spot. (A click still opens it immediately.)
+        const double openAfterMs = 500, restingForMs = 200;
         if (_hover && !_expanded && !_flying && _mode != Mode.Hidden &&
-            (now - _hoverSince).TotalMilliseconds > openDelay && !Native.IsLeftButtonDown())
+            (now - _hoverSince).TotalMilliseconds > openAfterMs &&
+            (now - _cursorMovedAt).TotalMilliseconds > restingForMs &&
+            !Native.IsLeftButtonDown())
             Expand();
 
         if (_dragOver && now - _dragLeftAt > TimeSpan.FromMilliseconds(250))
@@ -1231,7 +1299,7 @@ public partial class MainWindow : Window
             SetDropHighlight(false);
         }
 
-        double grace = _openedFromTray ? 4000 : 320;
+        double grace = _openedFromTray ? 4000 : 650; // brief slips off the edge don't close it
         if (_expanded && !_pinned && !_dragOver && !_draggingOut && !inside && (now - _lastInside).TotalMilliseconds > grace)
             Collapse();
 
@@ -1272,10 +1340,21 @@ public partial class MainWindow : Window
         catch { return false; }
 
         var rect = IslandRect(_w.Value, _h.Value);
-        double slack = _mode == Mode.Expanded ? 10 : 4;
+        bool open = _mode == Mode.Expanded;
+        double slack = open ? 18 : 4; // a forgiving margin around the open card
         rect.Inflate(slack, slack);
 
-        if (_mode is Mode.Hidden or Mode.Idle or Mode.Compact)
+        if (open || _mode is Mode.Peek or Mode.ClaudeAlert)
+        {
+            // Bridge the gap back to the edge the island grew from. In the taskbar the card lifts above the
+            // bar, leaving the pointer where the pill was; without this that counted as "left", the card closed,
+            // the pill dropped back under the pointer and it reopened - over and over.
+            rect = BottomAnchored
+                ? new Rect(rect.X, rect.Y, rect.Width, Math.Max(rect.Height, WinH + 50 - rect.Y))
+                : new Rect(rect.X, -50, rect.Width, rect.Bottom + 50);
+        }
+
+        if (_mode is Mode.Hidden or Mode.Idle or Mode.Compact or Mode.ClaudeWorking)
         {
             var home = IslandRect(SpecFor(Mode.Idle).W, 32);
             home.Inflate(16, 8);
@@ -1314,15 +1393,18 @@ public partial class MainWindow : Window
         shapeMoving |= _w.Step(dt);
         shapeMoving |= _h.Step(dt);
         shapeMoving |= _r.Step(dt);
+        bool anchorMoving = _anchor.Step(dt);
+        shapeMoving |= anchorMoving;
         bool alphaMoving = _alpha.Step(dt);
-        bool shadowMoving = _shadow.Step(dt);
-        if (shapeMoving || shadowMoving) UpdateGeometry();
+        if (shapeMoving) UpdateGeometry();
         if (alphaMoving || NotchHost.Opacity != _alpha.Value) NotchHost.Opacity = Math.Clamp(_alpha.Value, 0, 1);
 
         bool layersMoving = false;
         foreach (var l in _layers)
         {
             layersMoving |= l.P.Step(dt);
+            if (anchorMoving && !l.Fluid && l.El.Visibility == Visibility.Visible)
+                PlaceLayer(l.El, l.El.Width, l.El.Height); // ride along as the card lifts or settles
             if (l.Fluid && l.Mode == _mode && shapeMoving)
             {
                 l.El.Width = Math.Max(1, _w.Value);
@@ -1335,7 +1417,7 @@ public partial class MainWindow : Window
         // When only the equalizer is moving, tick it at ~30 fps: every redraw re-uploads the whole
         // transparent window, so this halves the cost of the always-on "now playing" state.
         bool flightMoving = _airborne && StepFlight(dt);
-        bool busy = shapeMoving || alphaMoving || shadowMoving || layersMoving || flightMoving;
+        bool busy = shapeMoving || alphaMoving || layersMoving || flightMoving;
         _barAccum += dt;
         bool barsMoving = true;
         if (busy || _barAccum >= 1 / 31.0)
@@ -1352,17 +1434,6 @@ public partial class MainWindow : Window
         var g = NotchGeometry.Pill(IslandRect(_w.Value, _h.Value), _r.Value);
         NotchPath.Data = g;
         ContentHost.Clip = g;
-
-        double s = Math.Clamp(_shadow.Value, 0, 1);
-        if (s < 0.01)
-        {
-            if (NotchPath.Effect != null) NotchPath.Effect = null;
-        }
-        else
-        {
-            _shadowEffect.Opacity = 0.55 * s;
-            if (NotchPath.Effect == null) NotchPath.Effect = _shadowEffect;
-        }
     }
 
     void ApplyLayer(Layer l)
@@ -1880,7 +1951,11 @@ public partial class MainWindow : Window
             PlaceLayer(LayerExpanded, LayerExpanded.Width, LayerExpanded.Height);
             Reevaluate();
         }
-        if (tab == Tab.Settings) SyncSettingsUI(animate: false);
+        if (tab == Tab.Settings)
+        {
+            SyncSettingsUI(animate: false);
+            SmoothScroll.Reset(SettingsScroll);
+        }
         if (tab == Tab.Devices)
         {
             RenderDevices();

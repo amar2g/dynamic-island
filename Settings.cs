@@ -18,6 +18,8 @@ public sealed class Settings
     public bool Pinned { get; set; } = false;
     public bool LiveLyrics { get; set; } = true;
     public bool ShowSongPeek { get; set; } = true;
+    /// <summary>Alert when a Claude chat (desktop app or claude.ai in a browser) finishes a response.</summary>
+    public bool ClaudeChatAlerts { get; set; } = true;
     /// <summary>Show the time (to the second) in the pill when nothing is playing.</summary>
     public bool ShowIdleClock { get; set; } = true;
     public bool HideInFullscreen { get; set; } = true;

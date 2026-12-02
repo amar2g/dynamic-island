@@ -386,7 +386,8 @@
                                     <TextBlock Text="Add device" />
                                 </StackPanel>
                             </Button>
-                            <ScrollViewer x:Name="DevicesScroll" Grid.Row="1" Margin="0,6,0,0" VerticalScrollBarVisibility="Hidden" Focusable="False">
+                            <ScrollViewer x:Name="DevicesScroll" Grid.Row="1" Margin="0,6,0,0" VerticalScrollBarVisibility="Hidden" Focusable="False"
+                                          PreviewMouseWheel="DevicesScroll_PreviewMouseWheel">
                                 <StackPanel x:Name="DevicesList" />
                             </ScrollViewer>
                             <TextBlock x:Name="DevicesStatus" Grid.Row="1" Text="Looking for devices&#x2026;" FontSize="12.5"
@@ -421,13 +422,25 @@
                         </Grid>
 
                         <!-- Settings: the island grows taller to fit these -->
-                        <Grid x:Name="SettingsPanel" Height="214" VerticalAlignment="Top" Visibility="Collapsed" Opacity="0">
+                        <!-- Same size as the other tabs; the content scrolls (smoothly, on the mouse wheel) -->
+                        <Grid x:Name="SettingsPanel" Height="128" VerticalAlignment="Top" Visibility="Collapsed" Opacity="0" ClipToBounds="True">
                             <Grid.RenderTransform>
                                 <TranslateTransform />
                             </Grid.RenderTransform>
+                            <Grid.OpacityMask>
+                                <!-- soft fade at the bottom edge hints that there's more below -->
+                                <LinearGradientBrush MappingMode="Absolute" StartPoint="0,0" EndPoint="0,128">
+                                    <GradientStop Offset="0" Color="#FF000000" />
+                                    <GradientStop Offset="0.86" Color="#FF000000" />
+                                    <GradientStop Offset="1" Color="#00000000" />
+                                </LinearGradientBrush>
+                            </Grid.OpacityMask>
+                            <ScrollViewer x:Name="SettingsScroll" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled"
+                                          Focusable="False" PreviewMouseWheel="SettingsScroll_PreviewMouseWheel">
+                            <Grid Margin="0,0,0,24">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
-                                <RowDefinition Height="*" />
+                                <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
 
                             <Grid Margin="4,2,4,10">
@@ -455,37 +468,62 @@
                                 </Button>
                             </Grid>
 
-                            <!-- iOS-style grouped list -->
-                            <Border Grid.Row="1" CornerRadius="14" Background="#14FFFFFF" VerticalAlignment="Top">
-                                <StackPanel Margin="16,0,12,0">
-                                    <StackPanel.Resources>
-                                        <Style TargetType="TextBlock">
-                                            <Setter Property="FontSize" Value="13" />
-                                            <Setter Property="VerticalAlignment" Value="Center" />
-                                        </Style>
-                                        <Style TargetType="DockPanel">
-                                            <Setter Property="Height" Value="33" />
-                                        </Style>
-                                        <Style TargetType="Rectangle">
-                                            <Setter Property="Height" Value="1" />
-                                            <Setter Property="Fill" Value="#14FFFFFF" />
-                                        </Style>
-                                    </StackPanel.Resources>
-                                    <DockPanel><c:ToggleSwitch x:Name="SwLyrics" DockPanel.Dock="Right" /><TextBlock Text="Live lyrics in the island" /></DockPanel>
-                                    <Rectangle />
-                                    <DockPanel><c:ToggleSwitch x:Name="SwPeek" DockPanel.Dock="Right" /><TextBlock Text="Show song changes" /></DockPanel>
-                                    <Rectangle />
-                                    <DockPanel><c:ToggleSwitch x:Name="SwIdleClock" DockPanel.Dock="Right" /><TextBlock Text="Show the time when nothing is playing" /></DockPanel>
-                                    <Rectangle />
-                                    <DockPanel><c:ToggleSwitch x:Name="SwFullscreen" DockPanel.Dock="Right" /><TextBlock Text="Hide when an app is full screen" /></DockPanel>
-                                    <Rectangle />
-                                    <DockPanel>
-                                        <c:ToggleSwitch x:Name="SwClaude" DockPanel.Dock="Right" />
-                                        <Image Source="{StaticResource ClaudeSpark}" Width="14" Height="14" Margin="0,0,8,0" VerticalAlignment="Center" />
-                                        <TextBlock x:Name="ClaudeSettingText" Text="Claude Code: tell me when a response is finished" />
-                                    </DockPanel>
+                            <!-- iOS-style grouped lists: General, then Claude -->
+                            <StackPanel Grid.Row="1" VerticalAlignment="Top">
+                                <StackPanel.Resources>
+                                    <Style x:Key="SectionHeader" TargetType="TextBlock">
+                                        <Setter Property="FontSize" Value="10.5" />
+                                        <Setter Property="FontWeight" Value="SemiBold" />
+                                        <Setter Property="Foreground" Value="{StaticResource Dim}" />
+                                        <Setter Property="Margin" Value="16,0,0,5" />
+                                    </Style>
+                                    <Style x:Key="Card" TargetType="Border">
+                                        <Setter Property="CornerRadius" Value="14" />
+                                        <Setter Property="Background" Value="#14FFFFFF" />
+                                    </Style>
+                                    <Style TargetType="DockPanel">
+                                        <Setter Property="Height" Value="33" />
+                                    </Style>
+                                    <Style TargetType="Rectangle">
+                                        <Setter Property="Height" Value="1" />
+                                        <Setter Property="Fill" Value="#14FFFFFF" />
+                                    </Style>
+                                </StackPanel.Resources>
+
+                                <TextBlock Text="GENERAL" Style="{StaticResource SectionHeader}" />
+                                <Border Style="{StaticResource Card}">
+                                    <StackPanel Margin="16,0,12,0" TextBlock.FontSize="13">
+                                        <DockPanel><c:ToggleSwitch x:Name="SwLyrics" DockPanel.Dock="Right" /><TextBlock Text="Live lyrics in the island" VerticalAlignment="Center" /></DockPanel>
+                                        <Rectangle />
+                                        <DockPanel><c:ToggleSwitch x:Name="SwPeek" DockPanel.Dock="Right" /><TextBlock Text="Show song changes" VerticalAlignment="Center" /></DockPanel>
+                                        <Rectangle />
+                                        <DockPanel><c:ToggleSwitch x:Name="SwIdleClock" DockPanel.Dock="Right" /><TextBlock Text="Show the time when nothing is playing" VerticalAlignment="Center" /></DockPanel>
+                                        <Rectangle />
+                                        <DockPanel><c:ToggleSwitch x:Name="SwFullscreen" DockPanel.Dock="Right" /><TextBlock Text="Hide when an app is full screen" VerticalAlignment="Center" /></DockPanel>
+                                    </StackPanel>
+                                </Border>
+
+                                <StackPanel Orientation="Horizontal" Margin="16,12,0,5">
+                                    <Image Source="{StaticResource ClaudeSpark}" Width="11" Height="11" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                    <TextBlock Text="CLAUDE" Style="{StaticResource SectionHeader}" Margin="0" VerticalAlignment="Center" />
                                 </StackPanel>
-                            </Border>
+                                <Border Style="{StaticResource Card}">
+                                    <StackPanel Margin="16,0,12,0" TextBlock.FontSize="13">
+                                        <DockPanel>
+                                            <c:ToggleSwitch x:Name="SwClaude" DockPanel.Dock="Right" />
+                                            <TextBlock x:Name="ClaudeSettingText" Text="Claude Code: tell me when a response is finished" VerticalAlignment="Center" />
+                                        </DockPanel>
+                                        <Rectangle />
+                                        <DockPanel>
+                                            <c:ToggleSwitch x:Name="SwClaudeChat" DockPanel.Dock="Right" />
+                                            <TextBlock Text="Claude chats (app &amp; claude.ai): tell me when a response is finished" VerticalAlignment="Center"
+                                                       TextTrimming="CharacterEllipsis" />
+                                        </DockPanel>
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                            </Grid>
+                            </ScrollViewer>
                         </Grid>
 
                         <!-- Shelf: drag files in, drag them back out anywhere -->
