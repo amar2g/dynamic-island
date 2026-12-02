@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -28,7 +29,7 @@ public partial class MainWindow : Window
     const double CompactBaseWidth = 280, CompactMaxWidth = 560;
 
     enum Mode { Hidden, Idle, Compact, Hud, Toast, Peek, Expanded, ClaudeWorking, ClaudeAlert }
-    enum Tab { Home = 0, Lyrics = 1, Shelf = 2, Settings = 3 }
+    enum Tab { Home = 0, Lyrics = 1, Shelf = 2, Devices = 3, Settings = 4 }
 
     readonly record struct ShapeSpec(double W, double H, double Radius);
 
@@ -111,6 +112,7 @@ public partial class MainWindow : Window
         Width = WinW;
         Height = WinH;
 
+        _layers.Add(new Layer(LayerIdle, Mode.Idle, fluid: true));
         _layers.Add(new Layer(LayerCompact, Mode.Compact, fluid: true));
         _layers.Add(new Layer(LayerHud, Mode.Hud, fluid: true));
         _layers.Add(new Layer(LayerToast, Mode.Toast, fluid: true));
@@ -155,6 +157,12 @@ public partial class MainWindow : Window
         _claude = new ClaudeListener(Dispatcher);
         _claude.Received += OnClaudeEvent;
         InitClaudeSetting();
+        _bluetooth = new BluetoothService(Dispatcher);
+        _bluetooth.Changed += RenderDevices;
+        SwBluetooth.Toggled += async on =>
+        {
+            if (!await _bluetooth.SetRadioAsync(on)) SwBluetooth.IsOn = !on; // Windows refused: put the switch back
+        };
         NotchHost.DragEnter += OnDragEnter;
         NotchHost.DragOver += OnDragEnter;
         NotchHost.DragLeave += OnDragLeave;
@@ -247,6 +255,7 @@ public partial class MainWindow : Window
         _brightness.Start();
         _media.Start();
         _claude.Start();
+        _ = UpdateOutputButtonAsync();
         UpdateBattery();
         _tick.Start();
 
@@ -283,7 +292,7 @@ public partial class MainWindow : Window
 
     // ------------------------------------------------------------------ settings tab
 
-    double ExpandedHeight => _tab == Tab.Settings ? 242 : 190;
+    double ExpandedHeight => _tab == Tab.Settings ? 276 : 190;
 
     void InitSettingsUI()
     {
@@ -296,6 +305,7 @@ public partial class MainWindow : Window
 
         Bind(SwLyrics, v => _settings.LiveLyrics = v);
         Bind(SwPeek, v => _settings.ShowSongPeek = v);
+        Bind(SwIdleClock, v => _settings.ShowIdleClock = v);
         Bind(SwFullscreen, v => _settings.HideInFullscreen = v);
         SyncSettingsUI(animate: false);
     }
@@ -305,6 +315,7 @@ public partial class MainWindow : Window
     {
         SwLyrics.IsOn = _settings.LiveLyrics;
         SwPeek.IsOn = _settings.ShowSongPeek;
+        SwIdleClock.IsOn = _settings.ShowIdleClock;
         SwFullscreen.IsOn = _settings.HideInFullscreen;
 
         double x = 108 * (int)_settings.Placement;
@@ -318,6 +329,22 @@ public partial class MainWindow : Window
         if (placement == _settings.Placement || _flying) return;
         SpringAnimator.To(SegHighlight.RenderTransform, TranslateTransform.XProperty, 108 * (int)placement, 0.4, 0.7);
         FlyTo(placement);
+    }
+
+    // ------------------------------------------------------------------ idle clock
+
+    bool _previewIdle;
+    int _shownSecond = -1;
+
+    /// <summary>Called 25×/s by the tick; only touches the text when the second actually changes.</summary>
+    void UpdateIdleClock()
+    {
+        if (!_settings.ShowIdleClock || LayerIdle.Visibility != Visibility.Visible && _mode != Mode.Idle) return;
+        var now = DateTime.Now;
+        int second = now.Hour * 3600 + now.Minute * 60 + now.Second;
+        if (second == _shownSecond) return;
+        _shownSecond = second;
+        IdleClock.Text = now.ToString("T"); // e.g. 8:12:45 PM, following your Windows time format
     }
 
     // ------------------------------------------------------------------ Claude Code
@@ -645,6 +672,299 @@ public partial class MainWindow : Window
     }
 
     void TabSettings_Click(object sender, RoutedEventArgs e) => SwitchTab(Tab.Settings);
+    void TabDevices_Click(object sender, RoutedEventArgs e) => SwitchTab(Tab.Devices);
+
+    // ------------------------------------------------------------------ Bluetooth devices tab
+
+    readonly BluetoothService _bluetooth;
+    readonly Dictionary<string, DateTime> _btFailedAt = new();
+
+    void BluetoothSettings_Click(object sender, RoutedEventArgs e)
+    {
+        try { Process.Start(new ProcessStartInfo("ms-settings:bluetooth") { UseShellExecute = true }); } catch { }
+    }
+
+    static string GlyphFor(BtKind kind) => kind switch
+    {
+        BtKind.Headphones => "",
+        BtKind.Speaker => "",
+        BtKind.Mouse => "",
+        BtKind.Keyboard => "",
+        BtKind.Gamepad => "",
+        BtKind.Phone => "",
+        BtKind.Computer => "",
+        _ => "",
+    };
+
+    void RenderDevices()
+    {
+        bool? radio = _bluetooth.RadioOn;
+        SwBluetooth.Visibility = radio == null ? Visibility.Collapsed : Visibility.Visible;
+        if (radio != null && SwBluetooth.IsOn != radio.Value) SwBluetooth.IsOn = radio.Value; // springs the knob over
+        if (radio == false)
+        {
+            DevicesList.Children.Clear();
+            DevicesStatus.Text = "Bluetooth is off – turn it on to use your devices";
+            DevicesStatus.Visibility = Visibility.Visible;
+            return;
+        }
+
+        var devices = _bluetooth.Devices;
+        DevicesStatus.Text = _bluetooth.Loaded ? "No paired Bluetooth devices" : "Looking for devices…";
+        DevicesStatus.Visibility = devices.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        DevicesList.Children.Clear();
+        foreach (var d in devices) DevicesList.Children.Add(DeviceRow(d));
+    }
+
+    FrameworkElement DeviceRow(BtDevice d)
+    {
+        var iconFont = (FontFamily)FindResource("IconFont");
+        var dim = (Brush)FindResource("Dim");
+
+        var grid = new Grid { Height = 36 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        grid.Children.Add(new TextBlock
+        {
+            Text = GlyphFor(d.Kind), FontFamily = iconFont, FontSize = 15,
+            Foreground = d.Connected ? Brushes.White : dim, VerticalAlignment = VerticalAlignment.Center,
+        });
+
+        bool failed = _btFailedAt.TryGetValue(d.Address, out var at) && DateTime.UtcNow - at < TimeSpan.FromSeconds(5);
+        string status = d.Busy ? (d.Connected ? "Disconnecting…" : "Connecting…")
+                      : failed ? "Couldn't reach it – is it on and nearby?"
+                      : d.Connected ? "Connected" : "Not connected";
+        var statusRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 1, 0, 0) };
+        statusRow.Children.Add(new System.Windows.Shapes.Ellipse
+        {
+            Width = 6, Height = 6, Margin = new Thickness(0, 1, 5, 0), VerticalAlignment = VerticalAlignment.Center,
+            Fill = d.Connected ? Green : failed ? Red : new SolidColorBrush(Color.FromArgb(0x55, 255, 255, 255)),
+        });
+        statusRow.Children.Add(new TextBlock { Text = status, FontSize = 11, Foreground = dim });
+
+        var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        text.Children.Add(new TextBlock { Text = d.Name, FontSize = 13, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+        text.Children.Add(statusRow);
+        Grid.SetColumn(text, 1);
+        grid.Children.Add(text);
+
+        FrameworkElement action;
+        if (d.CanConnect)
+        {
+            var button = new Button
+            {
+                Style = (Style)FindResource("PillButton"),
+                Content = d.Connected ? "Disconnect" : "Connect",
+                IsEnabled = !d.Busy,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            button.Click += async (_, _) =>
+            {
+                _btFailedAt.Remove(d.Address);
+                bool ok = await _bluetooth.SetConnectedAsync(d, !d.Connected);
+                if (!ok) _btFailedAt[d.Address] = DateTime.UtcNow;
+                RenderDevices();
+                _ = UpdateOutputButtonAsync();
+            };
+            action = button;
+        }
+        else
+        {
+            // Windows only lets apps connect audio devices; mice, keyboards and phones connect themselves.
+            action = new TextBlock
+            {
+                Text = "Connects on its own", FontSize = 10.5, Foreground = (Brush)FindResource("Faint"),
+                VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0),
+            };
+        }
+        Grid.SetColumn(action, 2);
+        grid.Children.Add(action);
+
+        return new Border
+        {
+            Child = grid, CornerRadius = new CornerRadius(10), Padding = new Thickness(10, 0, 8, 0),
+            Margin = new Thickness(0, 0, 0, 5), Background = new SolidColorBrush(Color.FromArgb(0x12, 255, 255, 255)),
+        };
+    }
+
+    // ------------------------------------------------------------------ audio output button + picker
+
+    string? _outputPendingId;
+    string _outputMessage = "";
+
+    static string GlyphFor(AudioOutput o) => o.Kind switch
+    {
+        OutputKind.Bluetooth => "",
+        OutputKind.Headphones => "",
+        OutputKind.Display => "",
+        OutputKind.Speakers => "",
+        _ => "",
+    };
+
+    static readonly Brush BluetoothBlue = Freeze(new SolidColorBrush(Color.FromRgb(0x0A, 0x84, 0xFF)));
+
+    /// <summary>Shows which output is playing (blue when it's Bluetooth, like AirPlay's active state).</summary>
+    async Task UpdateOutputButtonAsync()
+    {
+        AudioOutput? current = null;
+        try { current = await Task.Run(AudioOutputs.Current); } catch { }
+        if (current == null) return;
+        OutputGlyph.Text = GlyphFor(current);
+        OutputGlyph.Foreground = current.Kind == OutputKind.Bluetooth ? BluetoothBlue : Brushes.White;
+        OutputBtn.ToolTip = $"Playing through {current.Name}";
+    }
+
+    void OutputBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (OutputPicker.Visibility == Visibility.Visible) CloseOutputPicker(animate: true);
+        else OpenOutputPicker();
+    }
+
+    async void OpenOutputPicker()
+    {
+        _outputMessage = "";
+        OutputPicker.Visibility = Visibility.Visible;
+        var scale = (ScaleTransform)OutputCard.RenderTransform;
+        SpringAnimator.Jump(scale, ScaleTransform.ScaleXProperty, 0.6);
+        SpringAnimator.Jump(scale, ScaleTransform.ScaleYProperty, 0.6);
+        SpringAnimator.Jump(OutputPicker, OpacityProperty, 0);
+        SpringAnimator.To(scale, ScaleTransform.ScaleXProperty, 1, 0.38, 0.72);
+        SpringAnimator.To(scale, ScaleTransform.ScaleYProperty, 1, 0.38, 0.72);
+        SpringAnimator.To(OutputPicker, OpacityProperty, 1, 0.2, 1);
+        await RenderOutputsAsync();
+    }
+
+    void CloseOutputPicker(bool animate)
+    {
+        if (OutputPicker.Visibility != Visibility.Visible) return;
+        if (!animate)
+        {
+            OutputPicker.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var scale = (ScaleTransform)OutputCard.RenderTransform;
+        SpringAnimator.To(scale, ScaleTransform.ScaleXProperty, 0.7, 0.22, 1);
+        SpringAnimator.To(scale, ScaleTransform.ScaleYProperty, 0.7, 0.22, 1);
+        SpringAnimator.To(OutputPicker, OpacityProperty, 0, 0.16, 1, () => OutputPicker.Visibility = Visibility.Collapsed);
+    }
+
+    void OutputPickerBackdrop_Click(object sender, MouseButtonEventArgs e) => CloseOutputPicker(animate: true);
+    void OutputCard_Click(object sender, MouseButtonEventArgs e) => e.Handled = true; // clicks inside the card don't close it
+
+    async Task RenderOutputsAsync()
+    {
+        List<AudioOutput> outputs;
+        try { outputs = await Task.Run(AudioOutputs.List); } catch { outputs = new(); }
+        OutputList.Children.Clear();
+        if (_outputMessage.Length > 0)
+            OutputList.Children.Add(new TextBlock { Text = _outputMessage, FontSize = 11, Foreground = Red, Margin = new Thickness(8, 0, 8, 4), TextWrapping = TextWrapping.Wrap });
+        foreach (var o in outputs) OutputList.Children.Add(OutputRow(o));
+        if (outputs.Count == 0)
+            OutputList.Children.Add(new TextBlock { Text = "No outputs found", FontSize = 12, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(8, 4, 8, 6) });
+    }
+
+    FrameworkElement OutputRow(AudioOutput o)
+    {
+        var iconFont = (FontFamily)FindResource("IconFont");
+        var dim = (Brush)FindResource("Dim");
+        bool pending = _outputPendingId == o.Id;
+
+        var grid = new Grid { Margin = new Thickness(0, 1, 0, 1) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        grid.Children.Add(new TextBlock
+        {
+            Text = GlyphFor(o), FontFamily = iconFont, FontSize = 15, VerticalAlignment = VerticalAlignment.Center,
+            Foreground = o.IsDefault ? (o.Kind == OutputKind.Bluetooth ? BluetoothBlue : Brushes.White) : o.IsActive ? Brushes.White : dim,
+        });
+        var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        text.Children.Add(new TextBlock { Text = o.Name, FontSize = 12.5, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+        text.Children.Add(new TextBlock { Text = o.Detail, FontSize = 10.5, Foreground = dim, TextTrimming = TextTrimming.CharacterEllipsis });
+        Grid.SetColumn(text, 1);
+        grid.Children.Add(text);
+
+        var right = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 4, 0) };
+        if (pending)
+        {
+            right.Text = o.IsActive ? "Switching…" : "Connecting…";
+            right.FontSize = 10.5;
+            right.Foreground = dim;
+        }
+        else if (o.IsDefault)
+        {
+            right.Text = "";
+            right.FontFamily = iconFont;
+            right.FontSize = 12;
+            right.Foreground = o.Kind == OutputKind.Bluetooth ? BluetoothBlue : Brushes.White;
+        }
+        Grid.SetColumn(right, 2);
+        grid.Children.Add(right);
+
+        var row = new Border
+        {
+            Child = grid, CornerRadius = new CornerRadius(9), Padding = new Thickness(8, 4, 8, 4),
+            Background = Brushes.Transparent, Cursor = Cursors.Hand,
+        };
+        row.MouseEnter += (_, _) => row.Background = new SolidColorBrush(Color.FromArgb(0x18, 255, 255, 255));
+        row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
+        row.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            SelectOutput(o);
+        };
+        return row;
+    }
+
+    /// <summary>Switches the default output; connects a Bluetooth device first if it isn't connected.</summary>
+    async void SelectOutput(AudioOutput o)
+    {
+        if (_outputPendingId != null) return;
+        if (o.IsDefault)
+        {
+            CloseOutputPicker(animate: true);
+            return;
+        }
+        _outputPendingId = o.Id;
+        _outputMessage = "";
+        await RenderOutputsAsync();
+
+        // Bluetooth headphones while Bluetooth is off: switch it on first and give it a moment.
+        if (!o.IsActive && o.Container.Length > 0)
+        {
+            await _bluetooth.EnsureRadioAsync();
+            if (_bluetooth.RadioOn == false && await _bluetooth.SetRadioAsync(true)) await Task.Delay(3000);
+        }
+
+        bool ok = await Task.Run(() =>
+        {
+            string? id = o.Id;
+            if (!o.IsActive && o.Container.Length > 0)
+            {
+                if (!AudioOutputs.SetBluetoothAudioConnected(o.Container, true)) return false;
+                id = AudioOutputs.WaitForActiveBluetoothOutput(o.Container, TimeSpan.FromSeconds(12));
+                if (id == null) return false;
+            }
+            return AudioOutputs.SetDefault(id);
+        });
+
+        _outputPendingId = null;
+        _audio.RefreshDevice();
+        await UpdateOutputButtonAsync();
+        if (ok)
+        {
+            CloseOutputPicker(animate: true);
+            _ = _bluetooth.RefreshAsync();
+        }
+        else
+        {
+            _outputMessage = o.IsActive ? $"Couldn't switch to {o.Name}." : $"Couldn't connect {o.Name} – is it on and nearby?";
+            await RenderOutputsAsync();
+        }
+    }
 
     /// <summary>Opens the island straight to the Settings tab (from the tray menu).</summary>
     public void OpenSettings()
@@ -701,6 +1021,7 @@ public partial class MainWindow : Window
         bool revealed = _forceVisible || _hover || (now - _lastInside).TotalMilliseconds < 450;
         if (!_settings.Pinned && !revealed && !_flying) return Mode.Hidden;
         if (_claudeSessions.Count > 0) return Mode.ClaudeWorking;
+        if (_previewIdle) return Mode.Idle;
         return playing ? Mode.Compact : Mode.Idle;
     }
 
@@ -779,7 +1100,8 @@ public partial class MainWindow : Window
 
         foreach (var l in _layers)
         {
-            double target = l.Mode == _mode ? 1 : 0;
+            bool wanted = l.El != LayerIdle || _settings.ShowIdleClock; // the idle clock is optional
+            double target = l.Mode == _mode && wanted ? 1 : 0;
             if (l.P.Target != target)
             {
                 // Content arrives slightly after the shape (with a little overshoot) and leaves fast,
@@ -798,7 +1120,7 @@ public partial class MainWindow : Window
     {
         if (!_started) return;
         _openedFromTray = fromTray;
-        if (!_expanded && !_dragOver && _tab is Tab.Shelf or Tab.Settings) SwitchTab(Tab.Home, animate: false);
+        if (!_expanded && !_dragOver && _tab is Tab.Shelf or Tab.Settings or Tab.Devices) SwitchTab(Tab.Home, animate: false);
         _expanded = true;
         _lastInside = DateTime.UtcNow;
         Reevaluate();
@@ -806,6 +1128,7 @@ public partial class MainWindow : Window
 
     public void Collapse()
     {
+        CloseOutputPicker(animate: false);
         _expanded = false;
         _openedFromTray = false;
         Reevaluate();
@@ -836,6 +1159,14 @@ public partial class MainWindow : Window
                     Expand();
                     SwitchTab(Tab.Settings);
                     break;
+                case "devices":
+                    Expand();
+                    SwitchTab(Tab.Devices);
+                    break;
+                case "outputs":
+                    Expand();
+                    OpenOutputPicker();
+                    break;
                 case "fly":
                     // Open Settings, then fly to the taskbar (or back to the top if already there).
                     Expand();
@@ -856,6 +1187,7 @@ public partial class MainWindow : Window
                 case "hud": OnVolumeChanged(0.62f, false); _hudUntil = DateTime.MaxValue; break;
                 case "charging": ShowPowerToast(PowerToast.Charging); _toastUntil = DateTime.MaxValue; break;
                 case "peek": _peekUntil = DateTime.MaxValue; Reevaluate(); break;
+                case "clock": _previewIdle = true; Reevaluate(); break; // idle pill even if music is playing
                 default: Reevaluate(); break; // "compact" / "idle": just keep it revealed
             }
         }
@@ -911,7 +1243,13 @@ public partial class MainWindow : Window
         }
         // The taskbar raises itself when clicked, so re-assert z-order more often when docked there.
         if (_tickCount % (BottomAnchored ? 5 : 25) == 0) KeepOnTop();
-        if (_tickCount % 75 == 0) _audio.RefreshDevice();
+        if (_tickCount % 75 == 0)
+        {
+            _audio.RefreshDevice();
+            _ = UpdateOutputButtonAsync();
+        }
+        if (_mode == Mode.Expanded && _tab == Tab.Devices && _tickCount % 125 == 0) _ = _bluetooth.RefreshAsync();
+        UpdateIdleClock();
         if (_claudeSessions.Count > 0 && _tickCount % 5 == 0) UpdateClaudeWorking();
         if (_claudeSessions.Count > 0 && _tickCount % 50 == 0) CheckClaudeSessions();
 
@@ -1518,7 +1856,14 @@ public partial class MainWindow : Window
     void TabLyrics_Click(object sender, RoutedEventArgs e) => SwitchTab(Tab.Lyrics);
     void TabShelf_Click(object sender, RoutedEventArgs e) => SwitchTab(Tab.Shelf);
 
-    FrameworkElement PanelFor(Tab t) => t switch { Tab.Home => HomePanel, Tab.Lyrics => LyricsPanel, Tab.Settings => SettingsPanel, _ => ShelfPanel };
+    FrameworkElement PanelFor(Tab t) => t switch
+    {
+        Tab.Home => HomePanel,
+        Tab.Lyrics => LyricsPanel,
+        Tab.Devices => DevicesPanel,
+        Tab.Settings => SettingsPanel,
+        _ => ShelfPanel,
+    };
 
     void SwitchTab(Tab tab, bool animate = true)
     {
@@ -1536,6 +1881,12 @@ public partial class MainWindow : Window
             Reevaluate();
         }
         if (tab == Tab.Settings) SyncSettingsUI(animate: false);
+        if (tab == Tab.Devices)
+        {
+            RenderDevices();
+            _ = _bluetooth.RefreshAsync();
+        }
+        if (tab != Tab.Home) CloseOutputPicker(animate: false);
 
         if (tab == Tab.Lyrics)
         {

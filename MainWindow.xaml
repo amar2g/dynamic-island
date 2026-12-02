@@ -67,6 +67,33 @@
             </DrawingImage.Drawing>
         </DrawingImage>
 
+        <!-- Small rounded text button (Connect / Disconnect) -->
+        <Style x:Key="PillButton" TargetType="Button">
+            <Setter Property="Foreground" Value="White" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="fx:Fx.Pressable" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bg" Background="#26FFFFFF" CornerRadius="11" Padding="11,3,11,4">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bg" Property="Background" Value="#3DFFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.5" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <Style x:Key="SegButton" TargetType="Button">
             <Setter Property="Width" Value="108" />
             <Setter Property="Height" Value="24" />
@@ -91,6 +118,12 @@
             <Path x:Name="NotchPath" Fill="Black" Stroke="#1CFFFFFF" StrokeThickness="1" />
 
             <Canvas x:Name="ContentHost" Width="720" Height="330">
+
+                <!-- ===== Idle: the time, to the second (tabular digits so it doesn't jiggle) ===== -->
+                <Grid x:Name="LayerIdle" Width="170" Height="32">
+                    <TextBlock x:Name="IdleClock" FontSize="13" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular"
+                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Grid>
 
                 <!-- ===== Compact "live activity": album art left, equalizer right ===== -->
                 <Grid x:Name="LayerCompact" Width="280" Height="32">
@@ -188,7 +221,7 @@
 
                     <!-- Top bar: tabs left, battery right -->
                     <Grid Margin="22,12,22,0" Height="26" VerticalAlignment="Top">
-                        <Canvas Width="132" Height="26" HorizontalAlignment="Left">
+                        <Canvas Width="166" Height="26" HorizontalAlignment="Left">
                             <Border x:Name="TabIndicator" Width="30" Height="26" CornerRadius="13" Background="#26FFFFFF">
                                 <Border.RenderTransform>
                                     <TranslateTransform />
@@ -200,7 +233,9 @@
                                     FontSize="13" Content="&#xE8BD;" Click="TabLyrics_Click" ToolTip="Lyrics" />
                             <Button x:Name="TabShelf" Style="{StaticResource IconButton}" Width="30" Height="26" Canvas.Left="68"
                                     FontSize="13" Content="&#xE8B7;" Click="TabShelf_Click" ToolTip="Shelf" />
-                            <Button x:Name="TabSettings" Style="{StaticResource IconButton}" Width="30" Height="26" Canvas.Left="102"
+                            <Button x:Name="TabDevices" Style="{StaticResource IconButton}" Width="30" Height="26" Canvas.Left="102"
+                                    FontSize="13" Content="&#xE702;" Click="TabDevices_Click" ToolTip="Bluetooth devices" />
+                            <Button x:Name="TabSettings" Style="{StaticResource IconButton}" Width="30" Height="26" Canvas.Left="136"
                                     FontSize="13" Content="&#xE713;" Click="TabSettings_Click" ToolTip="Settings" />
                         </Canvas>
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
@@ -295,6 +330,12 @@
                                     <Button x:Name="NextBtn" Style="{StaticResource IconButton}" Width="40" Height="36" FontSize="16"
                                             Content="&#xE893;" Click="Next_Click" />
                                 </StackPanel>
+                                <!-- Where the sound is going (speakers / headphones / Bluetooth / display); click to switch -->
+                                <Button x:Name="OutputBtn" Grid.Row="4" Style="{StaticResource IconButton}" Width="34" Height="30"
+                                        HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,2,-8,0"
+                                        Click="OutputBtn_Click" ToolTip="Audio output">
+                                    <TextBlock x:Name="OutputGlyph" FontFamily="{StaticResource IconFont}" Text="&#xE7F5;" FontSize="15" />
+                                </Button>
                             </Grid>
 
                             <Border Grid.Column="2" Width="104" CornerRadius="18" Background="#14FFFFFF">
@@ -305,6 +346,51 @@
                                     <TextBlock x:Name="ClockText" Text="9:41" FontSize="12.5" Foreground="{StaticResource Dim}" HorizontalAlignment="Center" />
                                 </StackPanel>
                             </Border>
+
+                            <!-- Output picker: pops up from the output button over the player -->
+                            <Grid x:Name="OutputPicker" Grid.ColumnSpan="3" Visibility="Collapsed" Background="#B3000000"
+                                  MouseLeftButtonUp="OutputPickerBackdrop_Click">
+                                <Border x:Name="OutputCard" Width="270" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,96,0"
+                                        CornerRadius="14" Background="#FF1C1C1E" BorderBrush="#22FFFFFF" BorderThickness="1"
+                                        RenderTransformOrigin="1,1" MouseLeftButtonUp="OutputCard_Click">
+                                    <Border.RenderTransform>
+                                        <ScaleTransform />
+                                    </Border.RenderTransform>
+                                    <StackPanel Margin="6">
+                                        <TextBlock Text="Audio output" FontSize="11" Foreground="{StaticResource Dim}" Margin="8,2,0,4" />
+                                        <ScrollViewer MaxHeight="88" VerticalScrollBarVisibility="Hidden" Focusable="False">
+                                            <StackPanel x:Name="OutputList" />
+                                        </ScrollViewer>
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
+                        </Grid>
+
+                        <!-- Bluetooth devices: status of everything paired; connect/disconnect audio devices -->
+                        <Grid x:Name="DevicesPanel" Height="128" VerticalAlignment="Top" Visibility="Collapsed" Opacity="0">
+                            <Grid.RenderTransform>
+                                <TranslateTransform />
+                            </Grid.RenderTransform>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="24" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="4,0,0,0">
+                                <TextBlock Text="Bluetooth" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0" />
+                                <c:ToggleSwitch x:Name="SwBluetooth" ToolTip="Turn Bluetooth on or off" />
+                            </StackPanel>
+                            <Button Style="{StaticResource PillButton}" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                    Click="BluetoothSettings_Click" ToolTip="Pair a new device in Windows Settings">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE710;" FontSize="10" VerticalAlignment="Center" Margin="0,1,6,0" />
+                                    <TextBlock Text="Add device" />
+                                </StackPanel>
+                            </Button>
+                            <ScrollViewer x:Name="DevicesScroll" Grid.Row="1" Margin="0,6,0,0" VerticalScrollBarVisibility="Hidden" Focusable="False">
+                                <StackPanel x:Name="DevicesList" />
+                            </ScrollViewer>
+                            <TextBlock x:Name="DevicesStatus" Grid.Row="1" Text="Looking for devices&#x2026;" FontSize="12.5"
+                                       Foreground="{StaticResource Dim}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Grid>
 
                         <!-- Lyrics: Apple Music-style list that glides line by line -->
@@ -335,7 +421,7 @@
                         </Grid>
 
                         <!-- Settings: the island grows taller to fit these -->
-                        <Grid x:Name="SettingsPanel" Height="180" VerticalAlignment="Top" Visibility="Collapsed" Opacity="0">
+                        <Grid x:Name="SettingsPanel" Height="214" VerticalAlignment="Top" Visibility="Collapsed" Opacity="0">
                             <Grid.RenderTransform>
                                 <TranslateTransform />
                             </Grid.RenderTransform>
@@ -388,6 +474,8 @@
                                     <DockPanel><c:ToggleSwitch x:Name="SwLyrics" DockPanel.Dock="Right" /><TextBlock Text="Live lyrics in the island" /></DockPanel>
                                     <Rectangle />
                                     <DockPanel><c:ToggleSwitch x:Name="SwPeek" DockPanel.Dock="Right" /><TextBlock Text="Show song changes" /></DockPanel>
+                                    <Rectangle />
+                                    <DockPanel><c:ToggleSwitch x:Name="SwIdleClock" DockPanel.Dock="Right" /><TextBlock Text="Show the time when nothing is playing" /></DockPanel>
                                     <Rectangle />
                                     <DockPanel><c:ToggleSwitch x:Name="SwFullscreen" DockPanel.Dock="Right" /><TextBlock Text="Hide when an app is full screen" /></DockPanel>
                                     <Rectangle />
